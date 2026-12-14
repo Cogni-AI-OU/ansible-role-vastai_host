@@ -1,0 +1,7 @@
+#!/bin/bash
+if [[ $EUID -ne 0 ]]; then
+    echo "Not run as root, running sudo $0"
+    sudo "$0"
+    exit
+fi
+su vastai_kaalia -c 'bash /var/lib/vastai_kaalia/update_launcher.sh'

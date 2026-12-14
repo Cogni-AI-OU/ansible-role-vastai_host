@@ -223,9 +223,11 @@ try:
 
 except:
   # Reasonable defaults.
+  from pathlib import Path
+  _home = str(Path.home())
   DIRS = {
-      'config': os.path.join(os.getenv('HOME'), '.config'),
-      'temp': os.path.join(os.getenv('HOME'), '.cache'),
+      'config': os.path.join(_home, '.config'),
+      'temp': os.path.join(_home, '.cache'),
   }
 
 for key in DIRS.keys():
@@ -333,7 +335,30 @@ class hidden_aliases(object):
     def append(self, x):
         self.l.append(x)
 
+def is_search_quota_exceeded(r):
+    """A daily search quota 429 lasts until UTC midnight, so retrying it just burns requests."""
+    try:
+        return r.json().get("error") == "search_quota_exceeded"
+    except (ValueError, AttributeError):
+        return False
+
+def retry_delay(r, backoff):
+    """Seconds to wait before retrying a 429, honoring Retry-After; None to give up.
+
+    A search quota 429 or a Retry-After over 60s is not retried.
+    """
+    if is_search_quota_exceeded(r):
+        return None
+    try:
+        wait = float(r.headers["Retry-After"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return backoff
+    return wait if wait <= 60 else None
+
 def http_request(verb, args, req_url, headers: dict[str, str] | None = None, json_data = None):
+    if not headers:
+        headers = apiheaders(args)
+
     t = 0.15
     for i in range(0, args.retry):
         req = requests.Request(method=verb, url=req_url, headers=headers, json=json_data)
@@ -357,11 +382,11 @@ def http_request(verb, args, req_url, headers: dict[str, str] | None = None, jso
         else:
             r = session.send(prep)
 
-        if (r.status_code == 429):
-            time.sleep(t)
-            t *= 1.5
-        else:
+        delay = retry_delay(r, t) if r.status_code == 429 else None
+        if delay is None or i == args.retry - 1:
             break
+        time.sleep(delay)
+        t *= 1.5
     return r
 
 def http_get(args, req_url, headers = None, json = None):
@@ -550,7 +575,7 @@ class MyWideHelpFormatter(argparse.RawTextHelpFormatter):
 
 
 parser = apwrap(
-    epilog="Use 'vast COMMAND --help' for more info about a command",
+    epilog="Use 'vastai COMMAND --help' for more info about a command. AI agent? See https://raw.githubusercontent.com/vast-ai/vast-cli/master/vastai/SKILL.md",
     formatter_class=MyWideHelpFormatter
 )
 
@@ -580,15 +605,13 @@ def apiurl(args: argparse.Namespace, subpath: str, query_args: Dict = None) -> s
 
     :param argparse.Namespace args: Namespace with many fields relevant to the endpoint.
     :param str subpath: added to end of URL to further specify endpoint.
-    :param typing.Dict query_args: specifics such as API key and search parameters that complete the URL.
+    :param typing.Dict query_args: search parameters that complete the URL.
     :rtype str:
     """
     result = None
 
     if query_args is None:
         query_args = {}
-    if args.api_key is not None:
-        query_args["api_key"] = args.api_key
     if not re.match(r"^/api/v(\d)+/", subpath):
         subpath = "/api/v0" + subpath
     
@@ -760,23 +783,6 @@ vol_displayable_fields = (
     ("geolocation", "country", "{}", None, True),
 )
 
-nw_vol_displayable_fields = (
-    ("id", "ID", "{}", None, True),
-    ("disk_space", "Disk", "{:.0f}", None, True),
-    ("storage_cost", "$/Gb/Month", "{:.2f}", None, True),
-    ("inet_up", "Net_up", "{:0.1f}", None, True),
-    ("inet_down", "Net_down", "{:0.1f}", None, True),
-    ("reliability", "R", "{:0.1f}", lambda x: x * 100, True),
-    ("duration", "Max_Days", "{:0.1f}", lambda x: x / (24.0 * 60.0 * 60.0), True),
-    ("verification", "status", "{}", None, True),
-    ("host_id", "host_id", "{}", None, True),
-    ("cluster_id", "cluster_id", "{}", None, True),
-    ("geolocation", "country", "{}", None, True),
-    ("nw_disk_min_bw", "Min BW MiB/s", "{}", None, True),
-    ("nw_disk_max_bw", "Max BW MiB/s", "{}", None, True),
-    ("nw_disk_avg_bw", "Avg BW MiB/s", "{}", None, True),
-
-)
 # Need to add bw_nvlink, machine_id, direct_port_count to output.
 
 
@@ -805,34 +811,6 @@ instance_fields = (
     ("uptime_mins", "uptime(mins)", "{:0.2f}",  None, True),
 )
 
-cluster_fields = (
-    ("id", "ID", "{}", None, True),
-    ("subnet", "Subnet", "{}", None, True),
-    ("node_count", "Nodes", "{}", None, True),
-    ("manager_id", "Manager ID", "{}", None, True),
-    ("manager_ip", "Manager IP", "{}", None, True),
-    ("machine_ids", "Machine ID's", "{}", None, True)
-)
-
-network_disk_fields = (
-    ("network_disk_id", "Network Disk ID", "{}", None, True),
-    ("free_space", "Free Space (GB)", "{}", None, True),
-    ("total_space", "Total Space (GB)", "{}", None, True),
-)
-
-network_disk_machine_fields = (
-    ("machine_id", "Machine ID", "{}", None, True),
-    ("mount_point", "Mount Point", "{}", None, True),
-)
-
-overlay_fields = (
-    ("overlay_id", "Overlay ID", "{}", None, True),
-    ("name", "Name", "{}", None, True),
-    ("subnet", "Subnet", "{}", None, True),
-    ("cluster_id", "Cluster ID", "{}", None, True),
-    ("instance_count", "Instances", "{}", None, True),
-    ("instances", "Instance IDs", "{}", None, True),
-)
 volume_fields = (
     ("id", "ID", "{}", None, True),
     ("cluster_id", "Cluster ID", "{}", None, True),
@@ -1347,9 +1325,9 @@ def get_ssh_key(argstr):
         Attach an ssh key to an instance. This will allow you to connect to the instance with the ssh key.
 
         Examples:
-         vast attach ssh 12371 AAAAB3NzaC1yc2EAAA...
-         vast attach ssh 12371 $(cat ~/.ssh/id_rsa.pub)
-         vast attach ssh 12371 ~/.ssh/id_rsa.pub
+         vastai attach ssh 12371 AAAAB3NzaC1yc2EAAA...
+         vastai attach ssh 12371 $(cat ~/.ssh/id_rsa.pub)
+         vastai attach ssh 12371 ~/.ssh/id_rsa.pub
 
         All examples attaches the ssh key to instance 12371
     """),
@@ -1365,41 +1343,50 @@ def attach__ssh(args):
     print(r.json())
 
 @parser.command(
-    argument("dst", help="instance_id:/path to target of copy operation", type=str),
-    usage="vastai cancel copy DST",
-    help="Cancel a remote copy in progress, specified by DST id",
+    argument("dst", help="Copy ID (cp_...), or legacy instance ID", type=str),
+    usage="vastai cancel copy CP_ID",
+    help="Cancel a remote copy by copy ID (legacy instance IDs also accepted)",
     epilog=deindent("""
-        Use this command to cancel any/all current remote copy operations copying to a specific named instance, given by DST.
+        Cancel a remote copy using the cp_id printed by copy. Prints the returned state without waiting.
+        A legacy instance ID resolves the active copy on that instance.
 
         Examples:
-         vast cancel copy 12371
+         vastai cancel copy cp_0123456789abcdef
+         vastai cancel copy 12371
 
-        The first example cancels all copy operations currently copying data into instance 12371
+        The first example cancels a specific copy. The second preserves legacy instance ID usage.
 
     """),
 )
 def cancel__copy(args: argparse.Namespace):
     """
-    Cancel a remote copy in progress, specified by DST id"
+    Cancel a remote copy by copy ID or legacy instance ID.
 
-    @param dst: ID of copy instance Target to cancel.
+    @param dst: Copy ID (cp_...), or legacy instance ID.
     """
 
-    url = apiurl(args, f"/commands/copy_direct/")
     dst_id = args.dst
     if (dst_id is None):
         print("invalid arguments")
         return
 
-    print(f"canceling remote copies to {dst_id} ")
+    print(f"Requesting copy cancellation for {dst_id}")
 
-    req_json = { "client_id": "me", "dst_id": dst_id, }
-    r = http_del(args, url, headers=headers,json=req_json)
+    if isinstance(dst_id, str) and dst_id.startswith("cp_"):
+        url = apiurl(args, f"/copies/{quote_plus(dst_id, safe='')}/")
+        r = http_del(args, url, headers=headers)
+    else:
+        url = apiurl(args, "/commands/copy_direct/")
+        req_json = {"client_id": "me", "dst_id": dst_id}
+        r = http_del(args, url, headers=headers, json=req_json)
     r.raise_for_status()
-    if (r.status_code == 200):
+    if r.status_code in (200, 202):
         rj = r.json();
         if (rj["success"]):
-            print("Remote copy canceled - check instance status bar for progress updates (~30 seconds delayed).")
+            if rj.get("cp_id") or rj.get("state"):
+                print(f"Copy {rj.get('cp_id', dst_id)}: {rj.get('state', '')}")
+            else:
+                print("Remote copy cancellation requested - check instance status for progress.")
         else:
             print(rj["msg"]);
     else:
@@ -1415,7 +1402,7 @@ def cancel__copy(args: argparse.Namespace):
         Use this command to cancel any/all current remote cloud sync operations copying to a specific named instance, given by DST.
 
         Examples:
-         vast cancel sync 12371
+         vastai cancel sync 12371
 
         The first example cancels all copy operations currently copying data into instance 12371
 
@@ -1586,30 +1573,38 @@ def clone__volume(args: argparse.Namespace):
         - cloud_service:path              (cloud service format)
         - cloud_service.cloud_service_id:path  (cloud service with ID)
         - local:path                      (explicit local path)
-        - V.volume_id:path                (volume copy, see restrictions)
+        - V.volume_id:path                (volume copy)
 
         You should not copy to /root or / as a destination directory, as this can mess up the permissions on your instance ssh folder, breaking future copy operations (as they use ssh authentication)
         You can see more information about constraints here: https://vast.ai/docs/gpu-instances/data-movement#constraints
-        Volume copy is currently only supported for copying to other volumes or instances, not cloud services or local.
+        Volume copy is currently only supported for copying to other volumes, instances, or cloud services, not local.
+
+        Remote copies print a cp_id when supplied by the server. Cancel with vastai cancel copy <cp_id>.
 
         Examples:
-         vast copy 6003036:/workspace/ 6003038:/workspace/
-         vast copy C.11824:/data/test local:data/test
-         vast copy local:data/test C.11824:/data/test
-         vast copy drive:/folder/file.txt C.6003036:/workspace/
-         vast copy s3.101:/data/ C.6003036:/workspace/
-         vast copy V.1234:/file C.5678:/workspace/
+         vastai copy 6003036:/workspace/ 6003038:/workspace/
+         vastai copy C.11824:/data/test local:data/test
+         vastai copy local:data/test C.11824:/data/test
+         vastai copy drive:/folder/file.txt C.6003036:/workspace/
+         vastai copy s3.101:/data/ C.6003036:/workspace/
+         vastai copy hf.101:/my-bucket/data/ C.6003036:/workspace/
+         vastai copy V.1234:/file C.5678:/workspace/
+         vastai copy V.1234:/file s3.101:/workspace/
 
         The first example copy syncs all files from the absolute directory '/workspace' on instance 6003036 to the directory '/workspace' on instance 6003038.
         The second example copy syncs files from container 11824 to the local machine using structured syntax.
         The third example copy syncs files from local to container 11824 using structured syntax.
         The fourth example copy syncs files from Google Drive to an instance.
         The fifth example copy syncs files from S3 bucket with id 101 to an instance.
+        The sixth example copy syncs files from a Hugging Face bucket using connection id 101 to an instance.
+        The seventh example copy syncs files from volume 1234 to instance 5678.
+        The eighth example copy syncs files from volume 1234 to S3 bucket with id 101.
     """),
 )
 def copy(args: argparse.Namespace):
     """
     Transfer data from one instance to another.
+    Hugging Face cloud locations use the hf prefix, for example hf.101:/my-bucket/data/.
 
     @param src: Location of data object to be copied.
     @param dst: Target to copy object to.
@@ -1642,6 +1637,8 @@ def copy(args: argparse.Namespace):
     r.raise_for_status()
     if (r.status_code == 200):
         rj = r.json()
+        if rj.get("cp_id"):
+            print(f"Copy {rj['cp_id']}")
         #print(json.dumps(rj, indent=1, sort_keys=True))
         if (rj["success"]) and ((src_id is None or src_id == "local") or (dst_id is None or dst_id == "local")):
             homedir = subprocess.getoutput("echo $HOME")
@@ -1733,6 +1730,25 @@ def vm__copy(args: argparse.Namespace):
         print("failed with error {r.status_code}".format(**locals()));
 '''
 
+def exit_on_copy_refusal(response):
+    """Print why a cloud copy was refused and exit non-zero, or return.
+
+    The API answers a refusal with a named reason and a sentence written for the
+    person who typed the command. Raising for status instead would replace that
+    sentence with a stack trace, and a bare status check would let a refusal
+    carried in a 200 body print "Cloud Copy Started".
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code == 200 and body.get("success", True):
+        return
+    message = body.get("msg") or response.text or f"HTTP {response.status_code}"
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
 @parser.command(
     argument("--src", help="path to source of object to copy", type=str),
     argument("--dst", help="path to target of copy operation", type=str, default="/workspace"),
@@ -1762,15 +1778,21 @@ def vm__copy(args: argparse.Namespace):
          ID    NAME      Cloud Type
          1001  test_dir  drive 
          1003  data_dir  drive 
+         1004  hf_data   hf
          
          vastai cloud copy --src /folder --dst /workspace --instance 6003036 --connection 1001 --transfer "Instance To Cloud"
+         vastai cloud copy --src my-bucket/data --dst /workspace --instance 6003036 --connection 1004 --transfer "Cloud To Instance"
 
-        The example copies all contents of /folder into /workspace on instance 6003036 from gdrive connection 'test_dir'.
+        The first cloud copy example copies all contents of /folder on instance 6003036 into /workspace in gdrive connection 'test_dir'.
+        The second cloud copy example copies my-bucket/data from Hugging Face connection 'hf_data' into /workspace on the instance.
+
+        Note: Hugging Face cloud destinations must already exist as bucket paths; directories are not created automatically.
     """),
 )
 def cloud__copy(args: argparse.Namespace):
     """
     Transfer data from one instance to another.
+    Supports drive, s3, b2, dropbox, and hf cloud providers.
 
     @param src: Location of data object to be copied.
     @param dst: Target to copy object to.
@@ -1845,13 +1867,9 @@ def cloud__copy(args: argparse.Namespace):
                 return
         
     r = http_post(args, url, headers=headers,json=req_json)
-    r.raise_for_status()
-    if (r.status_code == 200):
-        print("Cloud Copy Started - check instance status bar for progress updates (~30 seconds delayed).")
-        print("When the operation is finished you should see 'Cloud Copy Operation Finished' in the instance status bar.")  
-    else:
-        print(r.text);
-        print("failed with error {r.status_code}".format(**locals()));
+    exit_on_copy_refusal(r)
+    print("Cloud Copy Started - check instance status bar for progress updates (~30 seconds delayed).")
+    print("When the operation is finished you should see 'Cloud Copy Operation Finished' in the instance status bar.")
 
 
 @parser.command(
@@ -2037,35 +2055,6 @@ def create__api_key(args):
 
 
 @parser.command(
-    argument("subnet", help="local subnet for cluster, ex: '0.0.0.0/24'", type=str),
-    argument("manager_id", help="Machine ID of manager node in cluster. Must exist already.", type=int),
-    usage="vastai create cluster SUBNET MANAGER_ID",
-    help="Create Vast cluster",
-    epilog=deindent("""
-        Create Vast Cluster by defining a local subnet and manager id.""")
-)
-def create__cluster(args: argparse.Namespace):
-
-    json_blob = {
-        "subnet": args.subnet,
-        "manager_id": args.manager_id
-    }
-
-    #TODO: this should happen at the decorator level for all CLI commands to reduce boilerplate
-    if args.explain:
-        print("request json: ")
-        print(json_blob)
-
-    req_url = apiurl(args, "/cluster/")
-    r  = http_post(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
-@parser.command(
     argument("name", help="Environment variable name", type=str),
     argument("value", help="Environment variable value", type=str),
     usage="vastai create env-var <name> <value>",
@@ -2245,28 +2234,19 @@ def generate_ssh_key(auto_yes=False):
     argument("--launch_args",   help="launch args  string for create instance  ex: \"--onstart onstart_wget.sh  --env '-e ONSTART_PATH=https://s3.amazonaws.com/vast.ai/onstart_OOBA.sh' --image atinoda/text-generation-webui:default-nightly --disk 64\"", type=str),
     argument("--endpoint_name", help="deployment endpoint name (allows multiple workergroups to share same deployment endpoint)", type=str),
     argument("--endpoint_id",   help="deployment endpoint id (allows multiple workergroups to share same deployment endpoint)", type=int),
-    argument("--test_workers",help="number of workers to create to get an performance estimate for while initializing workergroup (default 3)", type=int, default=3),
     argument("--gpu_ram",     help="estimated GPU RAM req  (independent of search string)", type=float),
     argument("--search_params", help="search param string for search offers    ex: \"gpu_ram>=23 num_gpus=2 gpu_name=RTX_4090 inet_down>200 direct_port_count>2 disk_space>=64\"", type=str),
-    argument("--min_load", help="[NOTE: this field isn't currently used at the workergroup level] minimum floor load in perf units/s  (token/s for LLms)", type=float),
-    argument("--target_util", help="[NOTE: this field isn't currently used at the workergroup level] target capacity utilization (fraction, max 1.0, default 0.9)", type=float),
-    argument("--cold_mult",   help="[NOTE: this field isn't currently used at the workergroup level]cold/stopped instance capacity target as multiple of hot capacity target (default 2.0)", type=float),
-    argument("--cold_workers",   help="min number of workers to keep 'cold' for this workergroup", type=int),
     argument("--auto_instance", help=argparse.SUPPRESS, type=str, default="prod"),
     usage="vastai workergroup create [OPTIONS]",
     help="Create a new autoscale group",
     epilog=deindent("""
         Create a new autoscaling group to manage a pool of worker instances.
                     
-        Example: vastai create workergroup --template_hash HASH  --endpoint_name "LLama" --test_workers 5
+        Example: vastai create workergroup --template_hash HASH  --endpoint_name "LLama"
         """),
 )
 def create__workergroup(args):
     url = apiurl(args, "/autojobs/" )
-
-    # if args.launch_args_dict:
-    #     launch_args_dict = json.loads(args.launch_args_dict)
-    #     json_blob = {"client_id": "me", "min_load": args.min_load, "target_util": args.target_util, "cold_mult": args.cold_mult, "template_hash": args.template_hash, "template_id": args.template_id, "search_params": args.search_params, "launch_args_dict": launch_args_dict, "gpu_ram": args.gpu_ram, "endpoint_name": args.endpoint_name}
     if args.no_default:
         query = ""
     else:
@@ -2274,7 +2254,7 @@ def create__workergroup(args):
         #query = {"verified": {"eq": True}, "external": {"eq": False}, "rentable": {"eq": True}, "rented": {"eq": False}}
     search_params = (args.search_params if args.search_params is not None else "" + query).strip()
 
-    json_blob = {"client_id": "me", "min_load": args.min_load, "target_util": args.target_util, "cold_mult": args.cold_mult, "cold_workers" : args.cold_workers, "test_workers" : args.test_workers, "template_hash": args.template_hash, "template_id": args.template_id, "search_params": search_params, "launch_args": args.launch_args, "gpu_ram": args.gpu_ram, "endpoint_name": args.endpoint_name, "endpoint_id": args.endpoint_id, "autoscaler_instance": args.auto_instance}
+    json_blob = {"client_id": "me", "template_hash": args.template_hash, "template_id": args.template_id, "search_params": search_params, "launch_args": args.launch_args, "gpu_ram": args.gpu_ram, "endpoint_name": args.endpoint_name, "endpoint_id": args.endpoint_id, "autoscaler_instance": args.auto_instance}
 
     if (args.explain):
         print("request json: ")
@@ -2597,6 +2577,8 @@ def create__subaccount(args):
 
         Notes:
           - You cannot create a team from within another team account.
+          - Your API key keeps acting on your personal account. To work in the team,
+            switch to it in the console and create an API key there.
 
         For more details, see:
         https://vast.ai/docs/teams-quickstart
@@ -2756,65 +2738,6 @@ def create__volume(args: argparse.Namespace):
 
 
 @parser.command(
-    argument("id", help="id of network volume offer", type=int),
-    argument("-s", "--size",
-             help="size in GB of network volume. Default %(default)s GB.", default=15, type=float),
-    argument("-n", "--name", help="Optional name of network volume.", type=str),
-    usage="vastai create network volume ID [options]",
-    help="Create a new network volume",
-    epilog=deindent("""
-        Creates a network volume from an offer ID (which is returned from "search network volumes"). Each offer ID can be used to create multiple volumes,
-        provided the size of all volumes does not exceed the size of the offer.
-    """)
-)
-def create__network_volume(args: argparse.Namespace):
-    
-    json_blob ={
-        "size": int(args.size),
-        "id": int(args.id)
-    }
-    if args.name:
-        json_blob["name"] = args.name
-
-    url = apiurl(args, "/network_volumes/")
-
-    if (args.explain):
-        print("request json: ")
-        print(json_blob)
-    r = http_put(args, url,  headers=headers,json=json_blob)
-    r.raise_for_status()
-    if args.raw:
-        return r
-    else:
-        print("Created. {}".format(r.json()))
-
-@parser.command(
-    argument("cluster_id", help="ID of cluster to create overlay on top of", type=int),
-    argument("name", help="overlay network name"),
-    usage="vastai create overlay CLUSTER_ID OVERLAY_NAME",
-    help="Creates overlay network on top of a physical cluster",
-    epilog=deindent("""
-    Creates an overlay network to allow local networking between instances on a physical cluster""")
-)
-def create__overlay(args: argparse.Namespace):
-    json_blob = {
-        "cluster_id": args.cluster_id,
-        "name": args.name
-    }
-
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/overlay/")
-    r = http_post(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
-@parser.command(
     argument("id", help="id of apikey to remove", type=int),
     usage="vastai delete api-key ID",
     help="Remove an api-key",
@@ -2846,32 +2769,6 @@ def delete__scheduled_job(args):
     r = http_del(args, url, headers=headers)
     r.raise_for_status()
     print(r.json())
-
-
-
-@parser.command(
-    argument("cluster_id", help="ID of cluster to delete", type=int),
-    usage="vastai delete cluster CLUSTER_ID",
-    help="Delete Cluster",
-    epilog=deindent("""
-        Delete Vast Cluster""")
-)
-def delete__cluster(args: argparse.Namespace):
-    json_blob = {
-        "cluster_id": args.cluster_id
-    }
-
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/cluster/")
-    r = http_del(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
 
 
 @parser.command(
@@ -2999,35 +2896,6 @@ def delete__env_var(args):
         print(result.get("msg", "Environment variable deleted successfully."))
     else:
         print(f"Failed to delete environment variable: {result.get('msg', 'Unknown error')}")
-
-@parser.command(
-    argument("overlay_identifier", help="ID (int) or name (str) of overlay to delete", nargs="?"),
-    usage="vastai delete overlay OVERLAY_IDENTIFIER",
-    help="Deletes overlay and removes all of its associated instances"
-)
-def delete__overlay(args: argparse.Namespace):
-    identifier = args.overlay_identifier
-    try:
-        overlay_id = int(identifier)
-        json_blob = {
-            "overlay_id": overlay_id
-        }
-    except (ValueError, TypeError):
-        json_blob = {
-            "overlay_name": identifier
-        }
-
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/overlay/")
-    r = http_del(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
 
 @parser.command(
     argument("--template-id", help="Template ID of Template to Delete", type=int),
@@ -3325,62 +3193,6 @@ def invite__member(args):
 
 
 @parser.command(
-    argument("cluster_id", help="ID of cluster to add machine to", type=int),
-    argument("machine_ids", help="machine id(s) to join cluster", type=int, nargs="+"),
-    usage="vastai join cluster CLUSTER_ID MACHINE_IDS",
-    help="Join Machine to Cluster",
-    epilog=deindent("""
-        Join's Machine to Vast Cluster
-    """)
-)
-def join__cluster(args: argparse.Namespace):
-    json_blob = {
-        "cluster_id": args.cluster_id,
-        "machine_ids": args.machine_ids
-    }
-
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/cluster/")
-    r = http_put(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
-
-@parser.command(
-    argument("name", help="Overlay network name to join instance to.", type=str),
-    argument("instance_id", help="Instance ID to add to overlay.", type=int),
-    usage="vastai join overlay OVERLAY_NAME INSTANCE_ID",
-    help="Adds instance to an overlay network",
-    epilog=deindent("""
-    Adds an instance to a compatible overlay network.""")
-)
-def join__overlay(args: argparse.Namespace):
-    json_blob = {
-        "name": args.name,
-        "instance_id": args.instance_id
-    }
-
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/overlay/")
-    r = http_put(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
-
-
-@parser.command(
     argument("id", help="id of instance to label", type=int),
     argument("label", help="label to set", type=str),
     usage="vastai label instance <id> <label>",
@@ -3488,7 +3300,6 @@ def _parse_region(region):
     argument("--extra", help=argparse.SUPPRESS),
     argument("--env",   help="env variables and port mapping options, surround with '' ", type=str),
     argument("--args",  nargs=argparse.REMAINDER, help="list of arguments passed to container ENTRYPOINT. Onstart is recommended for this purpose. (must be last argument)"),
-    argument("--force", help="Skip sanity checks when creating from an existing instance", action="store_true"),
     argument("--cancel-unavail", help="Return error if scheduling fails (rather than creating a stopped instance)", action="store_true"),
     argument("--template_hash",   help="template hash which contains all relevant information about an instance. This can be used as a replacement for other parameters describing the instance configuration", type=str),
     usage="vastai launch instance [--help] [--api-key API_KEY] <gpu_name> <num_gpus> <image> [geolocation] [disk_space]",
@@ -3577,15 +3388,10 @@ def launch__instance(args):
         args.onstart_cmd = args.entrypoint
 
     json_blob = {
-        "client_id": "me", 
-        "gpu_name": args.gpu_name, 
-        "num_gpus": args.num_gpus, 
-        "region": args.region, 
-        "image": args.image, 
-        "disk": args.disk,  
+        "image": args.image,
+        "disk": args.disk,
         "q" : query,
         "env" : parse_env(args.env),
-        "disk": args.disk,
         "label": args.label,
         "extra": args.extra,
         "onstart": args.onstart_cmd,
@@ -3594,7 +3400,6 @@ def launch__instance(args):
         "lang_utf8": args.lang_utf8,
         "use_jupyter_lab": args.jupyter_lab,
         "jupyter_dir": args.jupyter_dir,
-        "force": args.force,
         "cancel_unavail": args.cancel_unavail,
         "template_hash_id" : args.template_hash
     }
@@ -4646,103 +4451,6 @@ def search__volumes(args: argparse.Namespace):
         display_table(rows, vol_displayable_fields)
 
 
-
-@parser.command(
-    argument("-n", "--no-default", action="store_true", help="Disable default query"),
-    argument("--limit", type=int, help=""),
-    argument("--storage", type=float, default=1.0, help="Amount of storage to use for pricing, in GiB. default=1.0GiB"),
-    argument("-o", "--order", type=str, help="Comma-separated list of fields to sort on. postfix field with - to sort desc. ex: -o 'disk_space,inet_up-'.  default='score-'", default='score-'),
-    argument("query", help="Query to search for. default: 'external=false verified=true disk_space>=1', pass -n to ignore default", nargs="*", default=None),
-    usage="vastai search network volumes [--help] [--api-key API_KEY] [--raw] <query>",
-    help="Search for network volume offers using custom query",
-    epilog=deindent("""
-        Query syntax:
-
-            query = comparison comparison...
-            comparison = field op value
-            field = <name of a field>
-            op = one of: <, <=, ==, !=, >=, >, in, notin
-            value = <bool, int, float, string> | 'any' | [value0, value1, ...]
-            bool: True, False
-
-        note: to pass '>' and '<' on the command line, make sure to use quotes
-        note: to encode a string query value (ie for gpu_name), replace any spaces ' ' with underscore '_'
-
-        Examples:
-
-            # search for volumes with greater than 50GB of available storage and greater than 500 Mb/s upload and download speed
-            vastai search volumes "disk_space>50 inet_up>500 inet_down>500"
-            
-        Available fields:
-
-              Name                  Type       Description
-            duration:               float     max rental duration in days
-            geolocation:            string    Two letter country code. Works with operators =, !=, in, notin (e.g. geolocation not in ['XV','XZ'])
-            id:                     int       volume offer unique ID
-            inet_down:              float     internet download speed in Mb/s
-            inet_up:                float     internet upload speed in Mb/s
-            reliability:            float     machine reliability score (see FAQ for explanation)
-            storage_cost:           float     storage cost in $/GB/month
-            verified:               bool      is the machine verified
-    """),
-)
-def search__network_volumes(args: argparse.Namespace):
-    try:
-
-        if args.no_default:
-            query = {}
-        else:
-            query = {"verified": {"eq": True}, "external": {"eq": False}, "disk_space": {"gte": 1}}
-
-        if args.query is not None:
-            query = parse_query(args.query, query, vol_offers_fields, {}, offers_mult)
-
-        order = []
-        for name in args.order.split(","):
-            name = name.strip()
-            if not name: continue
-            direction = "asc"
-            field = name
-            if name.strip("-") != name:
-                direction = "desc"
-                field = name.strip("-")
-            if name.strip("+") != name:
-                direction = "asc"
-                field = name.strip("+")
-            if field in offers_alias:
-                field = offers_alias[field];
-            order.append([field, direction])
-
-        query["order"] = order
-        if (args.limit):
-            query["limit"] = int(args.limit)
-        query["allocated_storage"] = args.storage
-    except ValueError as e:
-        print("Error: ", e)
-        return 1
-
-    json_blob = query
-
-    if (args.explain):
-        print("request json: ")
-        print(json_blob)
-    url = apiurl(args, "/network_volumes/search/")
-    r = http_post(args, url, headers=headers, json=json_blob)
-
-    r.raise_for_status()
-   
-    if (r.headers.get('Content-Type') != 'application/json'):
-        print(f"invalid return Content-Type: {r.headers.get('Content-Type')}")
-        return   
-
-    rows = r.json()["offers"]
-    
-    if args.raw:
-        return rows
-    else:
-        display_table(rows, nw_vol_displayable_fields)
-
-
 @parser.command(
     argument("new_api_key", help="Api key to set as currently logged in user"),
     usage="vastai set api-key APIKEY",
@@ -4773,7 +4481,6 @@ def set__api_key(args):
 
     Name                            Type       Description
 
-    ssh_key                         string
     paypal_email                    string
     wise_email                      string
     email                           string
@@ -4850,10 +4557,7 @@ def _ssh_url(args, protocol):
         port   = json_object["port"]
 
     if ipaddr is None or ipaddr.endswith('.vast.ai'):
-        req_url = apiurl(args, "/instances", {"owner": "me"})
-        r = http_get(args, req_url)
-        r.raise_for_status()
-        rows = r.json()["instances"]
+        rows = _fetch_all_instances_v1(args)
 
         if args.id:
             matches = [r for r in rows if r['id'] == args.id]
@@ -4929,14 +4633,32 @@ def show__audit_logs(args):
     :param argparse.Namespace args: should supply all the command-line options
     :rtype:
     """
-    req_url = apiurl(args, "/audit_logs/")
-    r = http_get(args, req_url)
-    r.raise_for_status()
-    rows = r.json()
+    rows = _fetch_audit_logs_v1(args)
     if args.raw:
         return rows
     else:
         display_table(rows, audit_log_fields)
+
+
+def _fetch_audit_logs_v1(args):
+    """Fetch the most recent audit logs, newest first, via the paginated v1 endpoint.
+
+    Follows ``next_token`` and stops at 2048 entries.
+    """
+    max_rows = 2048
+    rows = []
+    params = {"order_by": [{"col": "id", "dir": "desc"}]}
+    while len(rows) < max_rows:
+        params["limit"] = min(1000, max_rows - len(rows))
+        r = http_get(args, apiurl(args, "/api/v1/audit_logs/", query_args=params))
+        r.raise_for_status()
+        data = r.json()
+        rows.extend(data.get("audit_logs") or [])
+        next_token = data.get("next_token")
+        if not next_token:
+            break
+        params["after_token"] = next_token
+    return rows
 
 def normalize_schedule_fields(job):
     """
@@ -5704,6 +5426,13 @@ def show__instance(args):
     r = http_get(args, req_url)
     r.raise_for_status()
     row = r.json()["instances"]
+    if row is None:
+        if getattr(args, "internal", False):
+            return None
+        if args.raw:
+            return {"instances": None}
+        print(f"Instance {args.id} not found or no longer exists.", file=sys.stderr)
+        return 1
     row['duration'] = time.time() - row['start_date']
     row['extra_env'] = {env_var[0]: env_var[1] for env_var in row['extra_env']}
     if args.raw:
@@ -5711,6 +5440,33 @@ def show__instance(args):
     else:
         #print(row)
         display_table([row], instance_fields)
+
+def _fetch_all_instances_v1(args, select_filters=None):
+    """Fetch every instance for the user via the paginated v1 endpoint.
+
+    The legacy v0 ``/instances`` list endpoint is deprecated. This pages
+    through ``/api/v1/instances/`` with no ``select_cols`` (so the backend
+    returns full instance rows, matching the old v0 payload) and accumulates
+    all pages into a single list.
+    """
+    rows = []
+    params = {
+        "select_filters": select_filters or {},
+        "order_by": [{"col": "id", "dir": "asc"}],
+        "limit": 25,
+    }
+    while True:
+        url = apiurl(args, "/api/v1/instances/", query_args=params)
+        r = http_get(args, url)
+        r.raise_for_status()
+        data = r.json()
+        rows.extend(data.get("instances") or [])
+        next_token = data.get("next_token")
+        if not next_token:
+            break
+        params["after_token"] = next_token
+    return rows
+
 
 @parser.command(
     argument("-q", "--quiet", action="store_true", help="only display numeric ids"),
@@ -5724,15 +5480,12 @@ def show__instances(args = {}, extra = {}):
     :param argparse.Namespace args: should supply all the command-line options
     :rtype:
     """
-    req_url = apiurl(args, "/instances", {"owner": "me"});
-    #r = http_get(req_url)
-    r = http_get(args, req_url)
-    r.raise_for_status()
-    rows = r.json()["instances"]
-    for row in rows:
-        row = {k: strip_strings(v) for k, v in row.items()} 
+    rows = _fetch_all_instances_v1(args)
+    for i, row in enumerate(rows):
+        row = {k: strip_strings(v) for k, v in row.items()}
         row['duration'] = time.time() - row['start_date']
         row['extra_env'] = {env_var[0]: env_var[1] for env_var in row['extra_env']}
+        rows[i] = row
     if 'internal' in extra:
         return [str(row[extra['field']]) for row in rows]
     elif args.quiet:
@@ -6336,72 +6089,6 @@ def show__ipaddrs(args):
 
 
 @parser.command(
-    usage="vastai show clusters",
-    help="Show clusters associated with your account.",
-    epilog=deindent("""
-        Show clusters associated with your account.
-    """)
-)
-def show__clusters(args: argparse.Namespace):
-    req_url = apiurl(args, "/clusters/")
-    r = http_get(args, req_url)
-    r.raise_for_status()
-    response_data = r.json()
-
-    if args.raw:
-        return response_data
-
-    rows = []
-    for cluster_id, cluster_data in response_data['clusters'].items():
-        machine_ids = [ node["machine_id"] for node in cluster_data["nodes"]]
-
-        manager_node = next(node for node in cluster_data['nodes'] if node['is_cluster_manager'])
-
-        row_data = {
-            'id': cluster_id,
-            'subnet': cluster_data['subnet'],
-            'node_count': len(cluster_data['nodes']),
-            'machine_ids': str(machine_ids),
-            'manager_id': str(manager_node['machine_id']),
-            'manager_ip': manager_node['local_ip'],
-        }
-
-        rows.append(row_data)
-
-    display_table(rows, cluster_fields, replace_spaces=False)
-
-
-@parser.command(
-    usage="vastai show overlays",
-    help="Show overlays associated with your account.",
-    epilog=deindent("""
-        Show overlays associated with your account.
-    """)
-)
-def show__overlays(args: argparse.Namespace):
-    req_url = apiurl(args, "/overlay/")
-    r = http_get(args, req_url)
-    r.raise_for_status()
-    response_data = r.json()
-    if args.raw:
-        return response_data
-    rows = []
-    for overlay in response_data:
-        row_data = {
-            'overlay_id': overlay['overlay_id'],
-            'name': overlay['name'],
-            'subnet': overlay['internal_subnet'] if overlay['internal_subnet'] else 'N/A',
-            'cluster_id': overlay['cluster_id'],
-            'instance_count': len(overlay['instances']),
-            'instances': str(overlay['instances']),
-        }
-        rows.append(row_data)
-    display_table(rows, overlay_fields, replace_spaces=False)
-
-
-
-
-@parser.command(
     argument("-q", "--quiet", action="store_true", help="display subaccounts from current user"),
     usage="vastai show subaccounts [OPTIONS]",
     help="Get current subaccounts"
@@ -6476,7 +6163,7 @@ def show__user(args):
     :param argparse.Namespace args: should supply all the command-line options
     :rtype:
     """
-    req_url = apiurl(args, "/users/current", {"owner": "me"});
+    req_url = apiurl(args, "/users/current");
     r = http_get(args, req_url);
     r.raise_for_status()
     user_blob = r.json()
@@ -6488,7 +6175,7 @@ def show__user(args):
         display_table([user_blob], user_fields)
 
 @parser.command(
-    argument("-t", "--type", help="volume type to display. Default to all. Possible values are \"local\", \"all\", \"network\"", type=str, default="all"),
+    argument("-t", "--type", help="volume type to display. Default to all. Possible values are \"local\", \"all\"", type=str, default="all"),
     usage="vastai show volumes [OPTIONS]",
     help="Show stats on owned volumes.",
     epilog=deindent("""
@@ -6498,7 +6185,6 @@ def show__user(args):
 def show__volumes(args: argparse.Namespace):
     types = {
         "local": "local_volume",
-        "network": "network_volume",
         "all": "all_volume"
     }
     type = types.get(args.type, "all")
@@ -6515,37 +6201,6 @@ def show__volumes(args: argparse.Namespace):
         return processed
     else:
         display_table(processed, volume_fields, replace_spaces=False)
-
-
-@parser.command(
-    argument("cluster_id", help="ID of cluster you want to remove machine from.", type=int),
-    argument("machine_id", help="ID of machine to remove from cluster.", type=int),
-    argument("new_manager_id", help="ID of machine to promote to manager. Must already be in cluster", type=int, nargs="?"),
-    usage="vastai remove-machine-from-cluster CLUSTER_ID MACHINE_ID NEW_MANAGER_ID",
-    help="Removes machine from cluster",
-    epilog=deindent("""Removes machine from cluster and also reassigns manager ID, 
-    if we're removing the manager node""")
-)
-def remove_machine_from_cluster(args: argparse.Namespace):
-    json_blob = {
-        "cluster_id": args.cluster_id,
-        "machine_id": args.machine_id,
-    }
-
-    if args.new_manager_id:
-        json_blob["new_manager_id"] = args.new_manager_id
-    if args.explain:
-        print("request json:", json_blob)
-
-    req_url = apiurl(args, "/cluster/remove_machine/")
-    r = http_del(args, req_url, json=json_blob)
-    r.raise_for_status()
-
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
 
 
 def handle_failed_tfa_verification(args, e):
@@ -7433,11 +7088,6 @@ def transfer__credit(args: argparse.Namespace):
 
 @parser.command(
     argument("id", help="id of autoscale group to update", type=int),
-    argument("--min_load", help="minimum floor load in perf units/s  (token/s for LLms)", type=float),
-    argument("--target_util",      help="target capacity utilization (fraction, max 1.0, default 0.9)", type=float),
-    argument("--cold_mult",   help="cold/stopped instance capacity target as multiple of hot capacity target (default 2.5)", type=float),
-    argument("--cold_workers",   help="min number of workers to keep 'cold' for this workergroup", type=int),
-    argument("--test_workers",help="number of workers to create to get an performance estimate for while initializing workergroup (default 3)", type=int),
     argument("--gpu_ram",   help="estimated GPU RAM req  (independent of search string)", type=float),
     argument("--template_hash",   help="template hash (**Note**: if you use this field, you can skip search_params, as they are automatically inferred from the template)", type=str),
     argument("--template_id",   help="template id", type=int),
@@ -7449,7 +7099,7 @@ def transfer__credit(args: argparse.Namespace):
     usage="vastai update workergroup WORKERGROUP_ID --endpoint_id ENDPOINT_ID [options]",
     help="Update an existing autoscale group",
     epilog=deindent("""
-        Example: vastai update workergroup 4242 --min_load 100 --target_util 0.9 --cold_mult 2.0 --search_params \"gpu_ram>=23 num_gpus=2 gpu_name=RTX_4090 inet_down>200 direct_port_count>2 disk_space>=64\" --launch_args \"--onstart onstart_wget.sh  --env '-e ONSTART_PATH=https://s3.amazonaws.com/public.vast.ai/onstart_OOBA.sh' --image atinoda/text-generation-webui:default-nightly --disk 64\" --gpu_ram 32.0 --endpoint_name "LLama" --endpoint_id 2
+        Example: vastai update workergroup 4242 --search_params \"gpu_ram>=23 num_gpus=2 gpu_name=RTX_4090 inet_down>200 direct_port_count>2 disk_space>=64\" --launch_args \"--onstart onstart_wget.sh  --env '-e ONSTART_PATH=https://s3.amazonaws.com/public.vast.ai/onstart_OOBA.sh' --image atinoda/text-generation-webui:default-nightly --disk 64\" --gpu_ram 32.0 --endpoint_name "LLama" --endpoint_id 2
     """),
 )
 def update__workergroup(args):
@@ -7461,7 +7111,7 @@ def update__workergroup(args):
         query = " verified=True rentable=True rented=False"
     if args.search_params is not None:
         query = args.search_params + query
-    json_blob = {"client_id": "me", "autojob_id": args.id, "min_load": args.min_load, "target_util": args.target_util, "cold_mult": args.cold_mult, "cold_workers": args.cold_workers, "test_workers" : args.test_workers, "template_hash": args.template_hash, "template_id": args.template_id, "search_params": query, "launch_args": args.launch_args, "gpu_ram": args.gpu_ram, "endpoint_name": args.endpoint_name, "endpoint_id": args.endpoint_id}
+    json_blob = {"client_id": "me", "autojob_id": args.id, "template_hash": args.template_hash, "template_id": args.template_id, "search_params": query, "launch_args": args.launch_args, "gpu_ram": args.gpu_ram, "endpoint_name": args.endpoint_name, "endpoint_id": args.endpoint_id}
     if (args.explain):
         print("request json: ")
         print(json_blob)
@@ -7677,7 +7327,19 @@ def update__team_role(args):
     """)
 )
 def update__template(args):
-    url = apiurl(args, f"/template/")
+    url = apiurl(args, "/api/v1/template/")
+    lookup_url = apiurl(args, "/template/", {"select_cols": ["*"], "select_filters": {"hash_id": {"eq": args.HASH_ID}}})
+    lookup = http_get(args, lookup_url, headers=headers)
+    lookup.raise_for_status()
+    matches = lookup.json().get("templates", [])
+    if not matches:
+        print(f"No template found with hash_id {args.HASH_ID}")
+        return 1
+    if len(matches) > 1:
+        me = http_get(args, apiurl(args, "/users/current"), headers=headers)
+        me.raise_for_status()
+        own = [match for match in matches if match.get("creator_id") == me.json().get("id")]
+        matches = own or matches
     jup_direct = args.jupyter and args.direct
     ssh_direct = args.ssh and args.direct
     use_ssh = args.ssh or args.jupyter
@@ -7693,6 +7355,7 @@ def update__template(args):
     
     extra_filters = parse_query(args.search_params, default_search_query, offers_fields, offers_alias, offers_mult)
     template = {
+        "id": matches[0]["id"],
         "hash_id": args.HASH_ID,
         "name" : args.name,
         "image" : args.image,
@@ -7728,7 +7391,8 @@ def update__template(args):
         if rj["success"]:
             print(f"updated template: {json.dumps(rj['template'], indent=1)}")
         else:
-            print("template update failed")
+            print(rj.get("msg", "template update failed"))
+            return 1
     except requests.exceptions.JSONDecodeError as e:
         print(str(e))
         #print(r.text)
@@ -7938,42 +7602,6 @@ def filter_invoice_items(args: argparse.Namespace, rows: List) -> Dict:
 #        vast_pdf.generate_invoice(user_blob, rows_inv, invoice_filter_data)
 #
 #
-
-@parser.command(
-    argument("machines", help="ids of machines to add disk to, that is networked to be on the same LAN as machine", type=int, nargs='+'),
-    argument("mount_point", help="mount path of disk to add", type=str),
-    argument("-d", "--disk_id", help="id of network disk to attach to machines in the cluster", type=int, nargs='?'),
-    usage="vastai add network-disk MACHINES MOUNT_PATH [options]",
-    help="[Host] Add Network Disk to Physical Cluster.",
-    epilog=deindent("""
-        This variant can be used to add a network disk to a physical cluster.
-        When you add a network disk for the first time, you just need to specify the machine(s) and mount_path.
-        When you add a network disk for the second time, you need to specify the disk_id.
-        Example:
-        vastai add network-disk 1 /mnt/disk1
-        vastai add network-disk 1 /mnt/disk1 -d 12345
-    """)
-)
-def add__network_disk(args):
-    json_blob = {
-        "machines": [int(id) for id in args.machines],
-        "mount_point": args.mount_point,
-    }
-    if args.disk_id is not None:
-        json_blob["disk_id"] = args.disk_id
-    url = apiurl(args, "/network_disk/")
-    if args.explain:
-        print("request json: ")
-        print(json_blob)
-    r = http_post(args, url, headers=headers, json=json_blob)
-    r.raise_for_status()
- 
-    if args.raw:
-        return r
-
-    print("Attached network disk to machines. Disk id: " + str(r.json()["disk_id"]))
-
-
 
 @parser.command(
     argument("id", help="id of machine to cancel maintenance(s) for", type=int),
@@ -8206,42 +7834,6 @@ def list__machines(args):
     return res
 
 
-
-
-
-@parser.command(
-    argument("disk_id", help="id of network disk to list", type=int),
-    argument("-p", "--price_disk", help="storage price in $/GB/month, default: $%(default).2f/GB/month", default=.15, type=float),
-    argument("-e", "--end_date", help="contract offer expiration - the available until date (optional, in unix float timestamp or MM/DD/YYYY format), default 1 month", type=str, default=None),
-    argument("-s", "--size", help="size of disk space allocated to offer in GB, default %(default)s GB", default=15, type=int),
-    usage="vastai list network volume DISK_ID [options]",
-    help="[Host] list disk space for rent as a network volume"
-)
-def list__network_volume(args):
-    json_blob = {
-        "disk_id": args.disk_id,
-        "price_disk": args.price_disk,
-        "size": args.size
-    }
-
-    if args.end_date:
-        json_blob["end_date"] = string_to_unix_epoch(args.end_date)
-
-    url = apiurl(args, "/network_volumes/")
-
-    if args.explain:
-        print("request json: ")
-        print(json_blob)
-
-    r = http_post(args, url, headers=headers, json=json_blob)
-    r.raise_for_status()
-    if args.raw:
-        return r
-
-    print(r.json()["msg"])
-
-
-
 @parser.command(
     argument("id", help="id of machine to list", type=int),
     argument("-p", "--price_disk",
@@ -8358,10 +7950,10 @@ def remove__defjob(args):
         runs a series of tests to ensure it's functioning correctly.
 
         Examples:
-         vast self-test machine 12345
-         vast self-test machine 12345 --debugging
-         vast self-test machine 12345 --explain
-         vast self-test machine 12345 --api_key <YOUR_API_KEY>
+         vastai self-test machine 12345
+         vastai self-test machine 12345 --debugging
+         vastai self-test machine 12345 --explain
+         vastai self-test machine 12345 --api_key <YOUR_API_KEY>
     """),
 )
 
@@ -8372,10 +7964,17 @@ def self_test__machine(args):
     """
     instance_id = None  # Store instance ID for cleanup if needed
     result = {"success": False, "reason": ""}
+    ignore_requirements_warning = (
+        "WARNING: --ignore-requirements is set. Requirement checks are skipped as a "
+        "pass/fail gate, and passing this self-test does not qualify this machine for verification."
+    )
     
     # Ensure debugging attribute exists in args
     if not hasattr(args, 'debugging'):
         args.debugging = False
+
+    if args.ignore_requirements:
+        result["warning"] = ignore_requirements_warning
     
     try:
         # Load API key
@@ -8385,7 +7984,7 @@ def self_test__machine(args):
                 with open(api_key_file, "r") as reader:
                     args.api_key = reader.read().strip()
             else:
-                progress_print(args, "No API key found. Please set it using 'vast set api-key YOUR_API_KEY_HERE'")
+                progress_print(args, "No API key found. Please set it using 'vastai set api-key YOUR_API_KEY_HERE'")
                 result["reason"] = "API key not found."
         
         api_key = args.api_key
@@ -8415,41 +8014,83 @@ def self_test__machine(args):
             progress_print(args, f"Machine ID {args.machine_id} does not meet the following requirements:")
             for reason in unmet_reasons:
                 progress_print(args, f"- {reason}")
-                # If user did pass --ignore-requirements, warn and continue
-                progress_print(args, "Continuing despite unmet requirements because --ignore-requirements is set.")
+            progress_print(args, "Continuing despite unmet requirements because --ignore-requirements is set.")
+        if args.ignore_requirements:
+            progress_print(args, ignore_requirements_warning)
 
-        def cuda_map_to_image(cuda_version):
+        def cuda_map_to_image(cuda_version, compute_cap=None):
             """
-            Maps a CUDA version to a Docker image tag, falling back to the next lower version until failure.
+            Map a CUDA version (and optional compute_cap) to (image, reason).
+
+            If compute_cap is below 700 (sm_70 / Volta), the cuda-11.8 image
+            is forced regardless of CUDA version. cuda-12.8 (torch 2.10) still
+            ships sm_70 kernels so Volta hosts land on cuda-12.8 via the
+            version map; cuda-13.0 (torch 2.11) and cuda-12.8 do not ship
+            sm_50/sm_60 kernels, so Maxwell and Pascal must use cuda-11.8.
+
+            Volta hosts whose operator has installed a CUDA 13 driver get the
+            cuda_version clamped down to 12.8 before the version map runs,
+            since cuda-13.0 wheels never built sm_70.
+
+            The returned reason is a short human-readable string so callers
+            can log why a particular image was chosen.
             """
             docker_repo = "vastai/test"
             # Convert float input to string
             if isinstance(cuda_version, float):
                 cuda_version = str(cuda_version)
-            
-            # Predefined mapping. Tracks PyTorch releases
+            original_cuda = cuda_version
+
+            # Force the cuda-11.8 legacy image on pre-Volta hardware (sm_50/sm_60).
+            if compute_cap is not None and compute_cap < 700:
+                return (
+                    f"{docker_repo}:self-test-cuda-11.8",
+                    f"compute_cap={compute_cap} below sm_70 → forced cuda-11.8",
+                )
+
+            # Volta sm_70/sm_72: cuda-12.8 has sm_70, cuda-13.0 doesn't. Cap
+            # driver CUDA at 12.8 so the map below picks cuda-12.8 even on a
+            # V100 host with a CUDA 13 driver installed.
+            clamped_for_volta = False
+            if compute_cap is not None and compute_cap < 750:
+                if float(cuda_version) > 12.8:
+                    cuda_version = "12.8"
+                    clamped_for_volta = True
+
+            # Predefined mapping. Tracks PyTorch releases and the docker
+            # images we currently publish (cuda-11.8 / cuda-12.8 / cuda-13.0).
             docker_tag_map = {
-                "11.8": "cu118",
-                "12.1": "cu121",
-                "12.4": "cu124",
-                "12.6": "cu126",
-                "12.8": "cu128"
+                "11.8": "cuda-11.8",
+                "12.8": "cuda-12.8",
+                "13.0": "cuda-13.0",
             }
-            
+
+            cap_hint = f"compute_cap={compute_cap}" if compute_cap is not None else "compute_cap=unknown"
+
             if cuda_version in docker_tag_map:
-                return f"{docker_repo}:self-test-{docker_tag_map[cuda_version]}"
-            
+                tag = docker_tag_map[cuda_version]
+                if clamped_for_volta:
+                    reason = f"{cap_hint} (Volta) + cuda_max_good={original_cuda} → clamped to {cuda_version} → {tag}"
+                else:
+                    reason = f"{cap_hint}, cuda_max_good={cuda_version} → exact match → {tag}"
+                return f"{docker_repo}:self-test-{tag}", reason
+
             # Try to find the next version down
             cuda_float = float(cuda_version)
-            
+
             # Try to decrement the version by 0.1 until we find a match or run out of options
             next_version = round(cuda_float - 0.1, 1)
             while next_version >= min(float(v) for v in docker_tag_map.keys()):
                 next_version_str = str(next_version)
                 if next_version_str in docker_tag_map:
-                    return f"{docker_repo}:self-test-{docker_tag_map[next_version_str]}"
+                    tag = docker_tag_map[next_version_str]
+                    reason = (
+                        f"{cap_hint}, cuda_max_good={original_cuda} → "
+                        f"stepped down to {next_version_str} → {tag}"
+                    )
+                    return f"{docker_repo}:self-test-{tag}", reason
                 next_version = round(next_version - 0.1, 1)
-            
+
             raise KeyError(f"No CUDA version found for {cuda_version} or any lower version")
     
 
@@ -8494,7 +8135,8 @@ def self_test__machine(args):
         else:
             ask_contract_id = top_offer["id"]
             cuda_version = top_offer["cuda_max_good"]
-            docker_image = cuda_map_to_image(cuda_version)
+            compute_cap = top_offer.get("compute_cap")
+            docker_image, image_reason = cuda_map_to_image(cuda_version, compute_cap)
 
             # Prepare arguments for instance creation
             create_args = argparse.Namespace(
@@ -8534,7 +8176,7 @@ def self_test__machine(args):
 
             # Create instance
             try:
-                progress_print(args, f"Starting test with {docker_image}")
+                progress_print(args, f"Starting test with {docker_image} ({image_reason})")
                 response = create__instance(create_args)
                 if isinstance(response, requests.Response):  # Check if it's an HTTP response
                     if response.status_code == 200:
@@ -8554,7 +8196,7 @@ def self_test__machine(args):
                     raise Exception("Unexpected response type from create__instance.")
             except Exception as e:
                 progress_print(args, f"Error creating instance: {e}")
-                result["reason"] = "Failed to create instance. Check the docker configuration. Use the self-test machine function in vast cli "
+                result["reason"] = "Failed to create instance. Check the docker configuration. Use the self-test machine function in the vastai CLI "
                 return result  # Cleanup handled in finally block
 
             # Extract instance ID and proceed
@@ -8594,23 +8236,61 @@ def self_test__machine(args):
                             result["success"] = success
                             result["reason"] = reason
 
+    except KeyboardInterrupt:
+        result["success"] = False
+        result["reason"] = "Interrupted by user (Ctrl+C)"
+        progress_print(args, "\nInterrupted — cleaning up test instance...")
     except Exception as e:
         result["success"] = False
         result["reason"] = str(e)
 
     finally:
-        try:
-            if instance_id and instance_exist(instance_id, api_key, destroy_args):
-                destroy_instance_silent(instance_id, destroy_args)
-        except Exception as e:
-            if args.debugging:
-                debug_print(args, f"Error during cleanup: {e}")
+        # Always attempt to destroy the test instance, including on Ctrl+C.
+        # KeyboardInterrupt is BaseException (not Exception) so it skips the
+        # typed except above and lands here. Surface failures loudly: a
+        # silently-leaked instance keeps billing the host.
+        if instance_id:
+            try:
+                show_args = argparse.Namespace(
+                    id=instance_id,
+                    api_key=api_key,
+                    url=args.url,
+                    retry=args.retry,
+                    explain=False,
+                    raw=True,
+                    debugging=args.debugging,
+                    internal=True,
+                )
+                info = show__instance(show_args)
+                if not info:
+                    debug_print(args, f"Test instance {instance_id} is already gone.")
+                else:
+                    status = info.get('intended_status') or info.get('actual_status')
+                    if status not in ('destroyed', 'terminated', 'offline'):
+                        progress_print(args, f"Destroying test instance {instance_id} (status: {status})...")
+                        destroy_instance_silent(instance_id, destroy_args)
+                        progress_print(args, f"Test instance {instance_id} destroyed.")
+            except KeyboardInterrupt:
+                progress_print(
+                    args,
+                    f"\nSecond interrupt during cleanup — instance {instance_id} may still be running.\n"
+                    f"  Destroy it manually: vastai destroy instance {instance_id}"
+                )
+                raise
+            except Exception as e:
+                progress_print(
+                    args,
+                    f"WARNING: failed to destroy test instance {instance_id}: {e}\n"
+                    f"  Destroy it manually: vastai destroy instance {instance_id}"
+                )
 
     # Output results
     if args.raw:
         print(json.dumps(result))
         sys.exit(0)
     else:
+        if result.get("warning"):
+            print(result["warning"])
         if result["success"]:
             print("Test completed successfully.")
             sys.exit(0)
@@ -8892,39 +8572,6 @@ def show__maints(args):
 
 
 @parser.command(
-    usage="vastai show network-disks",
-    help="[Host] Show network disks associated with your account.",
-    epilog=deindent("""
-        Show network disks associated with your account.
-    """)
-)
-def show__network_disks(args: argparse.Namespace):
-    req_url = apiurl(args, "/network_disk/")
-    r = http_get(args, req_url)
-    r.raise_for_status()
-    response_data = r.json()
-
-    if args.raw:
-        return response_data
-
-    for cluster_data in response_data['data']:
-        print(f"Cluster ID: {cluster_data['cluster_id']}")
-        display_table(cluster_data['network_disks'], network_disk_fields, replace_spaces=False)
-
-        machine_rows = []
-        for machine_id in cluster_data['machine_ids']:
-            machine_rows.append(
-                {
-                    "machine_id": machine_id,
-                    "mount_point": cluster_data['mounts'].get(str(machine_id), "N/A"),
-                }
-            )
-        print()
-        display_table(machine_rows, network_disk_machine_fields, replace_spaces=False)
-        print("\n")
-
-
-@parser.command(
     argument("id", help="id of machine to unlist", type=int),
     usage="vastai unlist machine <id>",
     help="[Host] Unlist a listed machine",
@@ -8948,29 +8595,6 @@ def unlist__machine(args):
     else:
         print(r.text);
         print("failed with error {r.status_code}".format(**locals()));
-
-@parser.command(
-    argument("id", help="id of network volume offer to unlist", type=int),
-    usage="vastai unlist network volume OFFER_ID",
-    help="[Host] Unlists network volume offer",
-)
-def unlist__network_volume(args):
-    json_blob = {
-        "id": args.id
-    }
-
-    url = apiurl(args, "/network_volumes/unlist/")
-
-    if args.explain:
-        print("request json: ")
-        print(json_blob)
-
-    r = http_post(args, url, headers=headers, json=json_blob)
-    r.raise_for_status()
-    if args.raw:
-        return r
- 
-    print(r.json()["msg"])
 
 @parser.command(
     argument("id", help="volume ID you want to unlist", type=int),
@@ -9119,7 +8743,8 @@ def instance_exist(instance_id, api_key, args):
         retry=args.retry,
         explain=False,
         raw=True,
-        debugging=args.debugging
+        debugging=args.debugging,
+        internal=True,
     )
     try:
         instance_info = show__instance(show_args)
@@ -9196,11 +8821,12 @@ def run_machinetester(ip_address, port, instance_id, machine_id, delay, args, ap
             retry=3,
             raw=True,
             debugging=args.debugging,
+            internal=True,
         )
         try:
             instance_info = show__instance(show_args)
             if args.debugging:
-                debug_print(args, f"is_instance(): Output from vast show instance: {instance_info}")
+                debug_print(args, f"is_instance(): Output from vastai show instance: {instance_info}")
 
             if not instance_info or not isinstance(instance_info, dict):
                 if args.debugging:
@@ -9517,6 +9143,7 @@ def wait_for_instance(instance_id, api_key, args, destroy_args, timeout=900, int
         url=args.url,
         retry=args.retry,
         debugging=args.debugging,
+        internal=True,
     )
     
     if args.debugging:
@@ -9579,7 +9206,7 @@ def wait_for_instance(instance_id, api_key, args, destroy_args, timeout=900, int
             time.sleep(interval)
     
     # Timeout reached without instance running
-    reason = f"Instance did not become running within {timeout} seconds. Verify network configuration. Use the self-test machine function in vast cli"
+    reason = f"Instance did not become running within {timeout} seconds. Verify network configuration. Use the self-test machine function in the vastai CLI"
     progress_print(args, reason)
     return False, reason
 
@@ -9591,7 +9218,7 @@ login_deprecated_message = """
 login via the command line is no longer supported.
 go to https://console.vast.ai/cli in a web browser to get your api key, then run:
 
-    vast set api-key YOUR_API_KEY_HERE
+    vastai set api-key YOUR_API_KEY_HERE
 """
 
 """
@@ -9619,8 +9246,31 @@ except:
   pass
 
 
+def copy_conflict_message(status_code, error):
+    """Name the copy holding the endpoint and how to cancel it, or None to keep the server's msg.
+
+    Cloud copy conflicts share the ``copy_in_progress`` code but carry no ``holder``
+    object, and older servers send none either, so a missing or malformed holder
+    falls back to the server's message instead of raising.
+    """
+    if status_code != 409 or not isinstance(error, dict) or error.get("error") != "copy_in_progress":
+        return None
+    holder = error.get("holder")
+    if not isinstance(holder, dict) or not isinstance(holder.get("cp_id"), str):
+        return None
+    cp_id = holder["cp_id"]
+    return (f"Copy {cp_id} ({holder.get('state', 'unknown')}) is already in progress. "
+            f"Cancel with: vastai cancel copy {cp_id}")
+
+
 def main():
     global ARGS
+    if not os.environ.get("_ARGCOMPLETE") and "--raw" not in sys.argv:
+        print(
+            "WARNING: You are running a deprecated version of the Vast.ai CLI (vast.py).\n"
+            "         Please run `pip install vastai` to install the latest version.\n",
+            file=sys.stderr,
+        )
     parser.add_argument("--url", help="Server REST API URL", default=server_url_default)
     parser.add_argument("--retry", help="Retry limit", default=3)
     parser.add_argument("--explain", action="store_true", help="Output verbose explanation of mapping of CLI calls to HTTPS API endpoints")
@@ -9672,7 +9322,8 @@ def main():
         
         except requests.exceptions.HTTPError as e:
             try:
-                errmsg = e.response.json().get("msg");
+                error = e.response.json()
+                errmsg = copy_conflict_message(e.response.status_code, error) or error.get("msg")
             except JSONDecodeError:
                 if e.response.status_code == 401:
                     errmsg = "Please log in or sign up"
@@ -9680,7 +9331,16 @@ def main():
                     errmsg = "(no detail message supplied)"
 
             # 2FA Session Key Expired
-            if e.response.status_code == 401 and errmsg == "Invalid user key":
+            # 401 "Invalid user key" is sent when a deleted API key is used
+            # expired TFA sessions return 404 "Session expired. Please log in again."
+            session_expired = (
+                (e.response.status_code == 401 and errmsg == "Invalid user key")
+                or (
+                    e.response.status_code == 404
+                    and errmsg == "Session expired. Please log in again."
+                )
+            )
+            if session_expired:
                 if os.path.exists(TFAKEY_FILE):
                     print(f"Failed with error {e.response.status_code}: Your 2FA session has expired.")
                     os.remove(TFAKEY_FILE)

@@ -224,6 +224,14 @@ requirements-local.yml
 # Temporary binary files
 actionlint
 
+# Vendored daemon payload binaries - downloaded from S3 at runtime, never committed
+files/vast.ai/daemon/kaalia
+files/vast.ai/daemon/kaalia_docker_shim
+files/vast.ai/daemon/kaalia_nv_use_check
+files/vast.ai/daemon/bandwidthTest
+files/vast.ai/daemon/bandwidthTestAMD
+files/vast.ai/daemon/deviceQuery
+
 # Temporary or backup files
 *.bak
 *.org
