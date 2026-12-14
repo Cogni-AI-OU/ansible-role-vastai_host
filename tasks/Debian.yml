@@ -17,6 +17,7 @@
 - name: Set effective account identity
   ansible.builtin.set_fact:
     vastai_host_account_identity_effective: '{{ vastai_host_account_identity | trim }}'
+  tags: vast_metrics
 - name: Set install script command arguments
   ansible.builtin.set_fact:
     vastai_host_install_command_argv: >-
@@ -371,6 +372,7 @@
     - vastai_host_install_mode in ['local', 'remote']
     - vastai_host_account_identity_effective | length > 0
     - vastai_host_install_script_run_mode == 'daemon'
+  tags: vast_metrics
 - name: Ensure Vast.ai daemon is started
   ansible.builtin.systemd:
     name: vastai
@@ -398,6 +400,7 @@
     - vastai_host_account_identity_effective | length > 0
     - vastai_host_install_script_run_mode == 'daemon'
     - vastai_host_install_start_daemon
+  tags: vast_metrics
 - name: Render Vast.ai managed cron file
   ansible.builtin.template:
     src: vastai_kaalia.cron.j2

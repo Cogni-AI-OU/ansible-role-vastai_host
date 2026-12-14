@@ -37,6 +37,7 @@
     - vastai_host_install_mode in ['local', 'remote']
     - vastai_host_install_script_run_mode == 'daemon'
     - (vastai_host_account_identity | trim) | length > 0
+  tags: vast_metrics
 - name: Check daemon metrics launcher script file
   ansible.builtin.stat:
     path: /var/lib/vastai_kaalia/latest/launch_metrics_pusher.sh
@@ -47,6 +48,7 @@
     - vastai_host_install_mode in ['local', 'remote']
     - vastai_host_install_script_run_mode == 'daemon'
     - (vastai_host_account_identity | trim) | length > 0
+  tags: vast_metrics
 - name: Check deployed install script
   ansible.builtin.stat:
     path: '{{ vastai_host_install_script_destination }}'
@@ -97,6 +99,7 @@
     - vastai_host_install_mode in ['local', 'remote']
     - vastai_host_install_script_run_mode == 'daemon'
     - (vastai_host_account_identity | trim) | length > 0
+  tags: vast_metrics
 - name: Assert daemon metrics launcher script artifact
   ansible.builtin.assert:
     that:
@@ -110,6 +113,7 @@
     - vastai_host_install_mode in ['local', 'remote']
     - vastai_host_install_script_run_mode == 'daemon'
     - (vastai_host_account_identity | trim) | length > 0
+  tags: vast_metrics
 - name: Assert native completion marker
   ansible.builtin.assert:
     that:

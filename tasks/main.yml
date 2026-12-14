@@ -5,10 +5,14 @@
       tags: vastai_host-setup
     file: Debian.yml
   when: ansible_os_family == 'Debian'
-  tags: vastai_host-setup
+  tags:
+    - vastai_host-setup
+    - vast_metrics
 - name: Verify installation
   ansible.builtin.include_tasks:
     apply:
       tags: vastai_host-verify
     file: verify.yml
-  tags: vastai_host-verify
+  tags:
+    - vastai_host-verify
+    - vast_metrics
