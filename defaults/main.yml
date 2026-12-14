@@ -37,6 +37,7 @@ vastai_host_install_prerequisite_packages:
   - libvirt-dev
   - nethogs
   - bubblewrap
+  - python3-requests
 vastai_host_install_script_run_mode_args:
   daemon: []
   standalone:
