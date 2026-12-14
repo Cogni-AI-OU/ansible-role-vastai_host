@@ -173,6 +173,16 @@
   become: '{{ ansible_user_id != "root" }}'
   register: vastai_host_install_unhold_result
   changed_when: "'Canceled hold on' in vastai_host_install_unhold_result.stdout"
+  # apt-mark exits 100 when a listed package is unknown to apt (no Docker or
+  # NVIDIA repo configured yet, as in fresh containers); that only means there
+  # is nothing to unhold, so treat those errors as success.
+  failed_when: >-
+    vastai_host_install_unhold_result.rc != 0
+    and not (
+      'Unable to locate package' in vastai_host_install_unhold_result.stderr
+      or "Couldn't find any package by" in vastai_host_install_unhold_result.stderr
+      or "Can't select installed nor candidate version" in vastai_host_install_unhold_result.stderr
+    )
   when:
     - vastai_host_install_execute
     - vastai_host_install_mode in ['local', 'remote']
