@@ -38,6 +38,7 @@ vastai_host_install_prerequisite_packages:
   - nethogs
   - bubblewrap
   - python3-requests
+  - wget
 vastai_host_install_script_run_mode_args:
   daemon: []
   standalone:
