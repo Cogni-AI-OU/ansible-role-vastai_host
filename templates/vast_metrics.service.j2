@@ -4,11 +4,14 @@ Wants=docker.service
 After=docker.service
 
 [Service]
+AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_ADMIN CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_ADMIN CAP_DAC_OVERRIDE
 ExecStart=/var/lib/vastai_kaalia/latest/launch_metrics_pusher.sh
 Restart=always
 RestartSec=10
 User=vastai_kaalia
 Group=docker
+SupplementaryGroups=systemd-journal
 
 [Install]
 WantedBy=multi-user.target

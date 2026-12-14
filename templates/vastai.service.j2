@@ -10,6 +10,8 @@ User=vastai_kaalia
 Group=docker
 Environment="LIBVIRT_DEFAULT_URI=qemu:///system"
 LimitCORE=2147483648
+CPUWeight=10000
+IOWeight=10000
 
 [Install]
 WantedBy=multi-user.target
