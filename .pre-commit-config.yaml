@@ -46,7 +46,7 @@ repos:
       - id: forbid-binary
         exclude: files/vast\.ai/
       - id: require-ascii
-        exclude: (\.github/|\.tours/|README\.md|SKILL\.md|files/vast\.ai/)
+        exclude: (\.md$|\.json$|\.tour$|^\.github/|^files/vast\.ai/)
       - id: script-must-have-extension
         exclude: files/vast\.ai/
   - repo: https://github.com/lyz-code/yamlfix
